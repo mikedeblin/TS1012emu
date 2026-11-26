@@ -1,0 +1,55 @@
+# Arch (26.11.2026): rules for what goes into the public repository.
+# WHY: the working tree mixes three kinds of files - our sources, vendored third-party code and,
+#   unavoidably, Ensoniq ROM dumps taken from Mike's own hardware. Only the first two belong in a
+#   public repo; a single committed .bin would turn a free emulator into ROM redistribution.
+# WHAT IS KEPT ON PURPOSE: musashi/ (vendored Musashi + MAME softfloat) and the chip models in src/
+#   (es5506/es5510/duart/fdc). They originate from MAME and dudumil's ASR-10 project, but they are
+#   patched here (e.g. MUSASHI_TLS in musashi/m68kconf.h for per-thread CPU state), so a clone
+#   without them would not build. Their license texts ship in LICENSES/.
+# NOT ENOUGH ON THEIR OWN: the plugin binary and data live under build*/, which is ignored -
+#   never package a build directory as a release, use the release archives.
+
+# --- build output ---
+build/
+build-*/
+*.o
+*.obj
+*.d
+*.a
+*.so
+*.dll
+*.dylib
+*.vst3
+/ts10-cli
+# --- internal acceptance stands: they hardcode the author's dump paths and synth memory, and
+#     nothing in the build references them (Mike, 26.11.2026: keep out entirely) ---
+/acceptance/
+compile_commands.json
+
+# --- internal tooling: the wave-bank dumper and its notes, kept out on purpose (Mike, 26.11.2026) ---
+/tools/
+
+# --- Ensoniq ROM images and hardware dumps: never commit ---
+*.bin
+*.rom
+*.img
+*.syx
+*.dsk
+nvram.bin
+roms/*
+!roms/README.txt
+
+# --- rendered audio, logs, scratch ---
+*.wav
+*.log
+*.bak
+*.orig
+*.tmp
+evidence-*.png
+
+# --- editor / OS junk ---
+.vscode/
+.idea/
+.cache/
+.DS_Store
+Thumbs.db
