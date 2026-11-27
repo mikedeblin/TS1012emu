@@ -161,7 +161,7 @@ tresult PLUGIN_API Plugin::process(ProcessData &data) {
 tresult PLUGIN_API Plugin::getState(IBStream *state) {
     IBStreamer s(state, kLittleEndian);
     s.writeInt32(0x30315354);   // "TS10"
-    s.writeInt32(4);            // Арч (25.11.2026): версия 4 — в конце добавлен bypass (см. setState)
+    s.writeInt32(5);            // Арч (27.11.2026): версия 5 — в конце добавлен зум панели (см. setState)
     s.writeDouble(volume);
     std::vector<uint8_t> nv = eng.nvram();
     s.writeInt32((int32)nv.size());
@@ -180,6 +180,9 @@ tresult PLUGIN_API Plugin::getState(IBStream *state) {
     //   (testsuite/state/bypasspersistence.cpp: после loadPreset параметр обязан быть в значении
     //   из пресета). Сохранённый выключенным — открыться выключенным: семантика как у хостов.
     s.writeDouble(eng.bypassed() ? 1.0 : 0.0);
+    // Арч (27.11.2026): зум панели (v5). 0 = «пользователь не трогал» — при открытии возьмётся
+    //   дефолт сессии. Значение пишет Editor::apply_zoom (перетаскивание угла/рамки).
+    s.writeDouble(ui_zoom());
     return kResultOk;
 }
 
@@ -214,6 +217,17 @@ tresult PLUGIN_API Plugin::setState(IBStream *state) {
         if (s.readDouble(bp)) {
             eng.set_bypass(bp > 0.5);
             setParamNormalized(kBypass, bp > 0.5 ? 1.0 : 0.0);
+        }
+    }
+    // Арч (27.11.2026): зум панели из проекта (v5). Храним как есть (границы 0.25..4 — мусор отсекает
+    //   clamp_zoom при применении); старые проекты (v1..v4) оставляют 0 = «нет данных».
+    //   НЕ трогаем VSTGUI отсюда (поток хоста): кладём запрос, GUI-поток в Editor::tick применит
+    //   к открытому окну; закрытое окно подхватит значение в open() через ui_zoom().
+    if (ver >= 5) {
+        double z = 0;
+        if (s.readDouble(z) && z > 0.25 && z < 4.0) {
+            ui_zoom_.store(z);
+            state_zoom_req_.store(z);
         }
     }
     return kResultOk;

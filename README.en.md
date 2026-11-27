@@ -4,7 +4,7 @@ English | [Русский](README.md)
 
 <img src="ts10emu.png" width="1024">
 
-v1.0.0.0 · Mike Deblin · GPL-3.0 · Windows x64 and Linux x86_64
+v1.0.0.1 · Mike Deblin · GPL-3.0 · Windows x64 and Linux x86_64
 
 This is not a sample library and not a re-implementation of the sounds. Under the hood the
 **original instrument OS runs on an emulated board**: a 68000 CPU (Musashi), the ES5506 OTTO
@@ -52,6 +52,9 @@ instead of silently playing wrong sounds.
 - **Many instances are fine** (I test with 14 tracks in a real project), and **idle ones cost
   nothing**: after ~2 seconds of silence the machine "falls asleep" and wakes on the first note, in the
   same audio block. Set `TS10_FREEZE=0` to disable parking (useful for bit-exact offline rendering).
+- **Resize the window to taste:** drag the hatched bottom-right corner of the panel, or the plug-in
+  window frame in your DAW (0.6× to 3×; the panel is re-rendered in vector, text stays crisp).
+  Each project remembers its own size — it is saved with the project.
 - Disk images (`.img .edt .eft .eda .ede`) go to `TS10emu/disks/`; the "SysEx…" button sends a `.syx`.
 
 ## Building from source

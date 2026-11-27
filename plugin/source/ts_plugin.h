@@ -3,6 +3,7 @@
 #pragma once
 #include "public.sdk/source/vst/vstsinglecomponenteffect.h"
 #include "pluginterfaces/vst/ivstmidicontrollers.h"
+#include <atomic>   // Арч (27.11.2026): ui_zoom_/state_zoom_req_ — пишет GUI, читает поток хоста
 #include "ts_engine.h"
 
 namespace Ts10Vst {
@@ -42,12 +43,24 @@ public:
     TsEngine &engine() { return eng; }
     void edit_volume(double v);         // из GUI: двигаем слайдер и сообщаем хосту
     double volume_value() const { return volume; }
+    // Арч (27.11.2026): масштаб панели живёт в ПРОЕКТЕ (state v5) — просьба Mike «размер в проекте».
+    //   0 = «не задан» (проект v4 и старее, или свежий экземпляр). Пишет GUI-поток (apply_zoom) и поток
+    //   хоста (setState), читает getState — atomic: это размер окна, «разорванного» значения не боимся
+    //   (всё равно clamp при открытии), но гонка по обычному double — UB, поэтому atomic.
+    //   state_zoom_req — «хост загрузил пресет со зумом, примени на GUI-потоке»: 0 = запроса нет.
+    //   Зум НЕ применяем прямо из setState: VSTGUI не тред-безопасна, frame трогаем только в tick (GUI).
+    //   Пробовали/отклонили: брать хостовский getEditor() — в SDK 3.8 такого метода нет.
+    double ui_zoom() const { return ui_zoom_.load(); }
+    void set_ui_zoom(double z) { ui_zoom_.store(z); }
+    double take_state_zoom() { return state_zoom_req_.exchange(0.0); }
 
 private:
     void collect_midi(ProcessData &data);
     TsEngine eng;
     std::vector<TsMidi> midi;
     double volume = 1.0;
+    std::atomic<double> ui_zoom_{0.0};
+    std::atomic<double> state_zoom_req_{0.0};
 };
 
 } // namespace Ts10Vst

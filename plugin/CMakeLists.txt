@@ -22,7 +22,9 @@ endif()
 
 # Арч (23.11.2026): VERSION 1.0.0 — Mike просил версию 1.0 (было 0.1.0); это поле попадает
 #   в верхнюю строку "Version" moduleinfo.json, версия класса берётся из version.h
-project(ts10vst VERSION 1.0.0 LANGUAGES C CXX)
+# Арч (27.11.2026): 1.0.0.1 — релиз зума+размера в проекте (Mike согласовал); синхронно с
+#   version.h и README. 1.0.1.2 («1012») зарезервирован Майком за финалом проекта.
+project(ts10vst VERSION 1.0.0.1 LANGUAGES C CXX)
 # Claude (2026-11-18): кросс-сборка под Windows (после project(): тулчейн читается там): moduleinfotool.exe на Linux не запустить — шаг SDK выключаем,
 #   moduleinfo.json делаем отдельно под Wine (см. README, раздел Windows)
 if(CMAKE_CROSSCOMPILING)

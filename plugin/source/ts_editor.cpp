@@ -34,6 +34,7 @@
 #include "public.sdk/source/vst/vstgui_linux_runloop_support.h"
 #endif
 #include <chrono>
+#include <functional>   // Арч 27.11: std::function для zoom_cb (ручка зума в углу панели)
 #include <cstdlib>   // Арч 25.11: getenv для DISPLAY-гарда в пине X-соединения
 #include <cmath>
 #include <cstring>
@@ -139,7 +140,8 @@ public:
             std::memcmp(d.lights, disp.lights, sizeof d.lights) || d.status != disp.status || d.model != disp.model ||
             d.disk != disp.disk || d.disk_motor != disp.disk_motor ||
             blink_now != blink || armed_now != armed_drawn || confirm_now != confirm_drawn || note_now != note_drawn) {
-            disp = d; blink = blink_now; armed_drawn = armed_now; confirm_drawn = confirm_now; note_drawn = note_now; invalid();
+            disp = d; blink = blink_now; armed_drawn = armed_now; confirm_drawn = confirm_now; note_drawn = note_drawn;
+            invalid();
         }
         if (!help_auto && disp.status.find("ROM not found") != std::string::npos) { help_auto = true; help_open = true; invalid(); }
         // Claude (2026-11-18): сообщения движка (SysEx отправлен/сохранён) — в окошко дисковода на 4 с
@@ -165,11 +167,33 @@ public:
         draw_disk(dc);
         for (size_t i = 0; i < btns.size(); i++) draw_button(dc, btns[i], (int)i == held || (btns[i].code == 13 && armed_drawn));
         if (help_open) draw_help(dc);
+        // Арч (27.11.2026): штриховка «ручки» в правом нижнем углу — подсказка, что панель
+        //   можно тянуть за угол (зеркально классическим resize-грипам Windows; рисуется в локальных
+        //   координатах, зум масштабирует её сам).
+        {
+            const CRect &g = grip_rect();
+            dc->setFrameColor(CColor(150, 152, 158, 210)); dc->setLineWidth(1);
+            for (int i = 0; i < 3; i++) {
+                double o = 4.0 + i * 4.0;
+                dc->drawLine(CPoint(g.right - o, g.bottom - 3), CPoint(g.right - 3, g.bottom - o));
+            }
+        }
         setDirty(false);
     }
 
     CMouseEventResult onMouseDown(CPoint &where, const CButtonState &buttons) override {
         if (!(buttons & kLButton)) return kMouseEventNotHandled;
+        // Арч (27.11.2026): ручка зума — приоритет над остальными зонами. Пока кнопка нажата,
+        //   X11 grabPointer (x11frame.cpp:479) и Windows SetCapture (win32frame.cpp:891) продолжают
+        //   отдавать движения ЗА пределами окна, а VSTGUI гонит move «зажатому» view даже вне его
+        //   прямоугольника (CFrame::dispatchMouseMoveEvent, цикл pImpl->mouseViews) — тянуть можно
+        //   за край окна. Координаты здесь — локальные (НЕ масштабированные): VSTGUI применяет
+        //   обратную трансформацию зума сам.
+        if (zoom_cb && getFrame() && grip_rect().pointInside(where)) {
+            zoom_drag = 1;
+            grab_offset = getFrame()->getWidth() - where.x * getFrame()->getZoom();
+            return kMouseEventHandled;
+        }
         if (help_open) {   // Claude (2026-11-18): клик по «Open folder» — открыть папку; любой другой — закрыть
             if (help_btn.pointInside(where)) open_folder(TsEngine::data_dir());
             else help_open = false;
@@ -196,6 +220,14 @@ public:
         return kMouseEventHandled;
     }
     CMouseEventResult onMouseMoved(CPoint &where, const CButtonState &) override {
+        // Арч (27.11.2026): тянем угол: x курсора в оконных px = where.x * z (где.x — локальные,
+        //   пересчитаны ТЕКУЩИМ зумом; после каждого применения зум меняется — формула живая).
+        //   Новая ширина окна = grab_offset + wx; зум = ширина / база W.
+        if (zoom_drag && zoom_cb && getFrame()) {
+            double wx = where.x * getFrame()->getZoom();
+            zoom_cb((grab_offset + wx) / (double)Editor::W);
+            return kMouseEventHandled;
+        }
         if (drag == 1) { set_vol_from(where); return kMouseEventHandled; }
         if (drag == 2) {
             // Claude: слайдер Data Entry шагает значение кнопками вверх/вниз: 6 точек = 1 шаг
@@ -208,6 +240,7 @@ public:
     }
     CMouseEventResult onMouseUp(CPoint &, const CButtonState &) override {
         if (held >= 0) { if (held_sent) plug->engine().press(btns[held].code, false); held = -1; invalid(); }
+        zoom_drag = 0;   // Арч 27.11: конец перетаскивания ручки зума
         drag = 0;
         return kMouseEventHandled;
     }
@@ -279,6 +312,14 @@ private:
         if (!ok) { note = "No file dialog (install zenity)"; note_until = now_ms() + 5000; invalid(); }
     }
     double drag_y = 0, data_pos = 0.5;
+public:
+    // Арч (27.11.2026): ручка ЗУМА в правом нижнем углу (Майк: «потянул за угол — изменило размер»;
+    //   вариант «автозум под разрешение» Майк отверг 27.11). zoom_cb выставляет Editor в open().
+    std::function<void(double)> zoom_cb;
+private:
+    int zoom_drag = 0;        // 0 — нет, 1 — тянем угол
+    double grab_offset = 0;   // ширина окна минус x курсора в Экранных(оконных) px, фиксируется при press
+    CRect grip_rect() const { const CRect &b = getViewSize(); return CRect(b.right - 16, b.bottom - 16, b.right, b.bottom); }
 
     void step(int code) { plug->engine().press(code, true); plug->engine().press(code, false); }
 
@@ -653,6 +694,35 @@ Editor::Editor(Plugin *p) : VSTGUIEditor(p), plug(p) {
     ViewRect r(0, 0, W, H); setRect(r);
 }
 
+// Арч (27.11.2026): РУЧНОЙ МАСШТАБ ПАНЕЛИ. Майк: «сделай масштаб, чтобы потянул за угол оно
+//   изменило размер»; вариант «автозум под разрешение» (был собран утром 27.11) Майк отверг —
+//   убран полностью, включая XRandR/EnumDisplayMonitors. База — панель W×H при z=1.0 (как в
+//   релизе 1.0.0.0); CFrame::setZoom масштабирует холст и сам ресайзит окно; панель рисуется
+//   вектором, поэтому при зуме шрифты перерисовываются крупнее, а не растягиваются битмапом
+//   (замерено 27.11: Sobel-резкость 1.33-зума на уровне 1×). Два пути изменения размера:
+//   1) ручка-грип в правом нижнем углу панели (PanelView::onMouseDown/onMouseMoved);
+//   2) рамка окна хоста: canResize→kCanResize, хост зовёт onSize, ширина превращается в зум.
+//   Коридор 0.6..3.0. Запоминание размера — ПО ПРОЕКТУ (Mike 27.11 «вариант 1»): apply_zoom пишет
+//   значение в экземпляр (Plugin::ui_zoom), getState уносит его в state v5 — у проекта свой размер,
+//   переехал в другой DAW — приехал с ним. Повторное открытие окна в той же сессии берёт значение
+//   экземпляра. TS10_ZOOM — стартовый рубильник (стены приёмки), важнее проекта.
+//   Пробовали/отклонили: автозум «под разрешение» (Mike: «очень тупая идея»), глобальный файл
+//   настроек (свяжет проекты одним размером), слайдер зума в UI (не просили).
+static double clamp_zoom(double z) {
+    if (z < 0.6) z = 0.6;
+    if (z > 3.0) z = 3.0;
+    return z;
+}
+// Начальный зум нового окна: рубильник > проект (было setState) > нет данных = 1.0.
+static double start_zoom(Plugin *plug) {
+    if (const char* e = getenv("TS10_ZOOM")) {
+        double v = atof(e);
+        if (v >= 0.5 && v <= 4.0) return clamp_zoom(v);
+    }
+    double s = plug->ui_zoom();
+    return s > 0 ? clamp_zoom(s) : 1.0;
+}
+
 bool PLUGIN_API Editor::open(void *parent, const PlatformType &type) {
     if (frame) return false;
     CRect size(0, 0, W, H);
@@ -685,7 +755,20 @@ bool PLUGIN_API Editor::open(void *parent, const PlatformType &type) {
 #endif
     panel = new PanelView(size, plug);
     frame->addView(panel);
-    timer = makeOwned<CVSTGUITimer>([this](CVSTGUITimer *) { if (panel) panel->tick(); }, 40, true);
+    // Арч (27.11.2026): ручной зум — панель через zoom_cb сообщает новый зум (перетаскивание угла);
+    //   начальный зум = start_zoom (рубильник TS10_ZOOM > проект). setZoom сам ресайзит окно; SDK после возврата
+    //   из open() читает frame->getWidth()/getHeight() и сам сообщает хосту размер (resizeView,
+    //   vstguieditor.cpp:172-175). Координаты мыши VSTGUI пересчитывает обратной трансформацией.
+    panel->zoom_cb = [this](double z) { apply_zoom(z, true); };
+    if (double z0 = start_zoom(plug); z0 != 1.0)
+        apply_zoom(z0, false);
+    // Арч (27.11.2026): хост мог загрузить пресет/проект со зумом на ЖИВОМ окне (setState — поток
+    //   хоста, VSTGUI трогать нельзя) — запрос лежит в экземпляре, применяем здесь, на GUI-потоке.
+    //   notify_host=true: окно меняет размер «не от пользователя», рамку хоста надо подтянуть.
+    timer = makeOwned<CVSTGUITimer>([this](CVSTGUITimer *) {
+        if (double z = plug->take_state_zoom(); z > 0) apply_zoom(z, true);
+        if (panel) panel->tick();
+    }, 40, true);
     return true;
 }
 
@@ -693,6 +776,39 @@ void PLUGIN_API Editor::close() {
     timer = nullptr;
     panel = nullptr;
     if (frame) { frame->forget(); frame = nullptr; }
+}
+
+// Арч (27.11.2026): применить зум; notify_host — сказать ли хосту про фактический размер.
+//   notify_host=false при open() (SDK сам доложит размер после open) и в onSize (там хост
+//   в процессе своего ресайза; отвечаем resizeView'ом, чтобы окно «прилипло» к кратному
+//   пропорции — иначе хост оставит рамку растянутую по высоте).
+void Editor::apply_zoom(double z, bool notify_host) {
+    z = clamp_zoom(z);
+    if (!frame) return;
+    if (frame->getZoom() != z && !frame->setZoom(z)) return;   // setZoom может отказать — остаёмся на старом
+    double zz = frame->getZoom();
+    plug->set_ui_zoom(zz);   // Арч (27.11.2026): запомнить экземпляру — уйдёт в проект (getState v5)
+                             //   и повторное открытие окна в этой сессии возьмёт это же значение
+    ViewRect r(0, 0, (int32)(W * zz + 0.5), (int32)(H * zz + 0.5));
+    setRect(r);
+    if (notify_host && plugFrame) plugFrame->resizeView(this, &r);
+}
+
+Steinberg::tresult PLUGIN_API Editor::onSize(Steinberg::ViewRect *newSize) {
+    // Хост ресайзнул окно (тянул рамку окна): в зум уходит ШИРИНА, высота игнорируется —
+    //   зум пропорциональный, панель не должен «растягивать» по вертикали.
+    if (!newSize) return Steinberg::kResultFalse;
+    apply_zoom((double)newSize->getWidth() / (double)W, true);
+    return Steinberg::kResultTrue;
+}
+
+Steinberg::tresult PLUGIN_API Editor::checkSizeConstraint(Steinberg::ViewRect *rect) {
+    // Чтобы хост при ресайзе «знал» коридор 0.6..3.0 и пропорции (вызывается до onSize).
+    if (!rect) return Steinberg::kResultFalse;
+    double z = clamp_zoom((double)rect->getWidth() / (double)W);
+    rect->right = rect->left + (int32)(W * z + 0.5);    // Арч 27.11: у ViewRect нет setWidth — поля открыты
+    rect->bottom = rect->top + (int32)(H * z + 0.5);
+    return Steinberg::kResultTrue;
 }
 
 } // namespace Ts10Vst
