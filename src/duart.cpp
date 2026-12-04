@@ -169,6 +169,10 @@ void Duart::run(double clocks) {
             uint8_t b = ch.rxq.front(); ch.rxq.pop_front();
             static const bool dbg = getenv("ASR_DBG_DUART") != nullptr;
             if (ch.rx_en) {
+                // Arch (2026-12-04): WHAT: трасса доставки байта rxq->fifo (было видно только потери).
+                // WHY: F4 — ОС читает 0x80 вместо pushed 0x8A; надо видеть, какой байт сел в FIFO.
+                // TRIED-REJECTED: печатать только overrun (информации о подмене не даёт).
+                if (dbg) fprintf(stderr, "[DUART] ch%d deliver %02x t=%.4f\n", c, b, 0.0);
                 if (ch.fifo_n < 3) ch.fifo[ch.fifo_n++] = b;
                 else { ch.sr |= 0x10; if (dbg) fprintf(stderr, "[DUART] ch%d overrun, lost %02x\n", c, b); }   // overrun
                 update_sr(c);

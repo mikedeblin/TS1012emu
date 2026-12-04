@@ -4,7 +4,7 @@ English | [Русский](README.md)
 
 <img src="ts10emu.png" width="1024">
 
-v1.0.0.1 · Mike Deblin · GPL-3.0 · Windows x64 and Linux x86_64
+v1.0.0.2 · Mike Deblin · GPL-3.0 · Windows x64 and Linux x86_64
 
 This is not a sample library and not a re-implementation of the sounds. Under the hood the
 **original instrument OS runs on an emulated board**: a 68000 CPU (Musashi), the ES5506 OTTO
@@ -55,7 +55,11 @@ instead of silently playing wrong sounds.
 - **Resize the window to taste:** drag the hatched bottom-right corner of the panel, or the plug-in
   window frame in your DAW (0.6× to 3×; the panel is re-rendered in vector, text stays crisp).
   Each project remembers its own size — it is saved with the project.
-- Disk images (`.img .edt .eft .eda .ede`) go to `TS10emu/disks/`; the "SysEx…" button sends a `.syx`.
+- **MIDI Out reaches the DAW:** the song sequencer plays its parts through the plug-in's MIDI
+  output — record them in the host as tracks per channel.
+- Disk images (`.img .edt .eft .eda .ede`) go to `TS10emu/disks/`; `< >` browse them. Clicking the
+  drive "slit" opens a system file picker, so an image can come from any folder. The "SysEx…"
+  button sends a `.syx`.
 
 ## Building from source
 

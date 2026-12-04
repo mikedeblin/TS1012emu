@@ -92,9 +92,13 @@ int main(int argc, char **argv) {
         }
         else if (a == "--down" || a == "--up") {   // Claude: удержание кнопки (например, BankSet + цифра)
             std::string s = next(); auto p = s.find(':');
-            holds.push_back({ atof(s.substr(0, p).c_str()), { atoi(s.substr(p + 1).c_str()), a == "--down" } });
+            // Arch (2026-12-04): WHAT: код кнопки парсится strtol(base=0) вместо atoi.
+            // WHY: "0x0A" через atoi = 0 — все прогоны F4 жали фантомную кнопку 0; парсер молча
+            //   принимал 16-ричные коды, какие пишет вся документация по кодам панели.
+            // TRIED-REJECTED: требовать десятичные — документация и reborn оперируют кодами 0xNN.
+            holds.push_back({ atof(s.substr(0, p).c_str()), { (int)strtol(s.substr(p + 1).c_str(), nullptr, 0), a == "--down" } });
         }
-        else if (a == "--press") { std::string s = next(); auto p = s.find(':'); presses.push_back({ atof(s.substr(0, p).c_str()), atoi(s.substr(p + 1).c_str()) }); }
+        else if (a == "--press") { std::string s = next(); auto p = s.find(':'); presses.push_back({ atof(s.substr(0, p).c_str()), (int)strtol(s.substr(p + 1).c_str(), nullptr, 0) }); }
         else { usage(); return 1; }
     }
     if (hi.empty() || lo.empty()) { usage(); return 1; }
@@ -103,6 +107,8 @@ int main(int argc, char **argv) {
     //   не присваивается (было гонкой с работающим экземпляром в плагине, см. ts10.cpp).
     g_ts = &ts;
     if (!ts.load_os(hi, lo)) { fprintf(stderr, "не удалось прочитать ОС\n"); return 1; }
+    // Арч (30.11.2026): модель по имени файла ОС (ts12* = банки S8/S9 это ROM; см. ts10.cpp sample_word)
+    { std::string h = hi; for (auto &c : h) if (c >= 'A' && c <= 'Z') c = (char)(c + 32); ts.ts12 = h.find("ts12") != std::string::npos; }
     // Арч (24.11.2026): текст отказа теперь конкретный (какой файл, CRC) — из wave_error
     if (!wave_dir.empty() && !ts.load_default_waves(wave_dir))
         fprintf(stderr, "wave ROM: %s\n", ts.wave_error.empty() ? "missing files" : ts.wave_error.c_str());

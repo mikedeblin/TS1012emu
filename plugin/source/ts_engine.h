@@ -39,6 +39,14 @@ public:
     // аудиопоток: n кадров в L/R, события MIDI отсортированы по offset
     // Арч (25.11.2026): false = блок был тишиной (bypass/заморозка/нет ROM) — хосту честно ставим silenceFlags
     bool process(float *l, float *r, int32_t n, const std::vector<TsMidi> &midi);
+    // Арч (04.12.2026): N1 — забрать байты, которые машина послала в UART внутри последнего process()
+    //   (штампы — семплы блока; подробности и причины — у объявления очереди ниже). Возвращает число байт.
+    size_t drain_out(std::vector<std::pair<int32_t, uint8_t>> &v)
+    {
+        std::lock_guard<std::mutex> g(mx_out);
+        v.swap(outq);
+        return v.size();
+    }
     // любой поток
     void press(int code, bool down);
     void set_volume(double v01);        // слайдер громкости (канал АЦП 3)
@@ -171,6 +179,19 @@ private:
     void feed_sysex();
     std::vector<uint8_t> sx_cur; bool sx_in = false;   // собираем то, что TS шлёт в MIDI Out (поток машины)
     std::mutex rxmx; std::vector<uint8_t> sx_got; int64_t sx_got_ms = 0; int sx_got_n = 0;
+
+    // Арч (04.12.2026): N1 — MIDI OUT в хост. Байты из UART машины (хук ch0 TX в boot) встают в
+    //   очередь ТОЛЬКО внутри окна процесса process() (флаг pumping) и со штампом семпла блока;
+    //   плагин собирает из них события хосту (см. midi_assembler.h).
+    // ПОЧЕМУ байты вне окна (поток idle, precook выключателя) выбрасываются: в этот момент нет
+    //   аудиоблока, и событие приехало бы хосту «вне времени» — честнее потерять, чем впрыгнуть поздно.
+    //   ЧТО ОТКЛОНЕЛИ: копить всё подряд — на старте транспорта вывалился бы букет устаревших сообщений.
+    //   Реалтайм-байты (>=0xF8, включая MIDI clock) не проходят — тайминг в DAW задаёт хост; счётчик ниже.
+    std::mutex mx_out;
+    std::vector<std::pair<int32_t, uint8_t>> outq;   ///< {семпл внутри блока, байт}
+    uint64_t outq_drop = 0, outq_rt = 0;             ///< переполнение очереди / отброшенный реалтайм
+    int32_t cur_sample = 0;                          ///< текущий семпл внутри process()
+    std::atomic<bool> pumping { false };
     std::string notice;                          // под mx
     void flush_received();
     void apply_pending();

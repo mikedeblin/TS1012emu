@@ -202,6 +202,12 @@ public:
         if (logo_rect().pointInside(where)) { help_open = true; invalid(); return kMouseEventHandled; }   // Claude: клик по логотипу
         if (vol_r.pointInside(where)) { drag = 1; set_vol_from(where); return kMouseEventHandled; }
         if (data_r.pointInside(where)) { drag = 2; drag_y = where.y; return kMouseEventHandled; }
+        // Арч (04.12.2026): клик по «щели» дисковода — системный выбор образа файла.
+        //   WHAT: rect щели (disk_r) был чисто декоративным; теперь открывает open_disk().
+        //   WHY: Mike — «при нажатии на щель открывалось окно выбора файла», образ можно брать
+        //     откуда угодно, не перекладывая в папку disks; папка остаётся быстрым путём < >.
+        //   Зоны не конфликтуют: щель T+272..292, кнопки < >/Eject — T+299..319.
+        if (disk_r.pointInside(where)) { open_disk(); return kMouseEventHandled; }
         for (size_t i = 0; i < btns.size(); i++)
             if (btns[i].r.pointInside(where)) {
                 const int code = btns[i].code;
@@ -311,6 +317,33 @@ private:
         sel->forget();
         if (!ok) { note = "No file dialog (install zenity)"; note_until = now_ms() + 5000; invalid(); }
     }
+    // Арч (04.12.2026): выбор образа дискеты системным окном (тот же механизм, что open_sysex:
+    //   Linux — zenity/kdialog, Windows — штатный диалог). Монтируем существующим путём
+    //   insert_disk — ровно как кнопки < >, только файл берётся откуда угодно.
+    //   Фильтр = те же расширения, что у list_disks: Windows соберёт из них «All supported
+    //   file types» + построчно; zenity/kdialog фильтры игнорируют (x11fileselector.cpp) — там
+    //   видно всё, а движок примет только то, что умеет Fdc::load.
+    //   Начальная папка — disks (создаём, если нет), как у листалки < >.
+    void open_disk() {
+        namespace fs = std::filesystem;
+        std::error_code ec; fs::create_directories(fs::u8path(TsEngine::disks_dir()), ec);
+        auto *sel = CNewFileSelector::create(getFrame(), CNewFileSelector::kSelectFile);
+        if (!sel) return;
+        sel->setTitle("Insert disk image");
+        sel->setInitialDirectory(TsEngine::disks_dir().c_str());
+        for (const char *x : { "img", "ede", "eda", "edt", "eft" })
+            sel->addFileExtension(CFileExtension("TS-10 disk image", x));
+        sel->setAllowMultiFileSelection(false);
+        bool ok = sel->run([this](CNewFileSelector *s) {
+            if (s->getNumSelectedFiles() == 0) return;
+            std::string path = s->getSelectedFile(0);
+            plug->engine().insert_disk(path);   // асинхронный запрос; результат виден в самом окошке
+            note = "Insert: " + fs::u8path(path).filename().u8string();
+            note_until = now_ms() + 4000; invalid();
+        });
+        sel->forget();
+        if (!ok) { note = "No file dialog (install zenity)"; note_until = now_ms() + 5000; invalid(); }
+    }
     double drag_y = 0, data_pos = 0.5;
 public:
     // Арч (27.11.2026): ручка ЗУМА в правом нижнем углу (Майк: «потянул за угол — изменило размер»;
@@ -406,11 +439,20 @@ private:
         if (kGroupStyle == 2)
             for (double gx : { mx, px }) dim_lines.push_back({ CPoint(gx - G / 2, gtop + 18), CPoint(gx - G / 2, gbot) });
         struct B { int code; const char *t; int led; bool guess; };
+        // Arch (30.11.2026): [1-6]/[7-12] fixed - codes AND LEDs were mirrored vs the OS.
+        // WHAT: "1-6" now sends code 0x09 with LED 7; "7-12" sends 0x05 with LED 15.
+        // WHY: user bug report + Mike's repro: the buttons opened the opposite track group
+        //   while the LED looked correct (both tables had been calibrated swapped together,
+        //   consistently compensating). Ground truth: rommix0 hardware sweep T16/T32 and
+        //   their app panel layout: Tracks1to6=0x09/LED7, Tracks7to12=0x05/LED15, Compare
+        //   stays LED 14 in both tables.
+        // TRIED-REJECTED: swapping only the codes - that would leave the LEDs cross-lit,
+        //   because LED bit 15 belongs to the physical 7-12 button, not to 1-6.
         const B track[4][3] = {
             { {54, "Mix\nPan", -1, 0}, {62, "Attack\nRelease", -1, 0}, {2, "Brightness\nTimbre", -1, 0} },
             { {55, "Key Zone\nVelocity", -1, 0}, {63, "Tuning", -1, 0}, {3, "Controllers\nOn/Off", -1, 0} },
             { {56, "Performance\nOptions", -1, 0}, {8, "Track\nMIDI", -1, 0}, {4, "Track\nEffects", -1, 0} },
-            { {57, "Replace\nTrack Sound", 6, 0}, {5, "1-6", 15, 0}, {9, "7-12", 7, 0} } };
+            { {57, "Replace\nTrack Sound", 6, 0}, {9, "1-6", 7, 0}, {5, "7-12", 15, 0} } };
         const B mid[4][3] = {
             { {10, "System", -1, 0}, {18, "Storage\n(Disk)", -1, 0}, {26, "MIDI\nControl", -1, 0} },
             { {11, "Edit\nSong", -1, 0}, {19, "Edit\nSequence", -1, 0}, {27, "Edit\nTrack", -1, 0} },
@@ -529,7 +571,8 @@ private:
                 : "     the folder TS10emu next to TS10.vst3  (plugin updates do not touch it)",
             "roms" + S + "    OS:  ts10_305h.bin + ts10_305l.bin   (or ts10_310h/l, ts12_305h/l, ts12-v310-hig/low)",
             "            waves:  901401_u41.bin   901402_u45.bin   901302_u46.bin   901301_u43.bin",
-            "disks" + S + "   .img  .edt  .eft  .eda  .ede        < >  choose,   Eject  removes",
+            // Арч (04.12.2026): в подсказке добавлен клик по щели = выбор файла из любого места.
+            "disks" + S + "   .img .edt .eft .eda .ede   < > choose, Eject, click slit = pick file",
             "sysex" + S + "   .syx for the SysEx… button;  dumps from TS are saved to  sysex" + S + "received   (TS: MIDI Control SYS-EX=ON)",
             "nvram.bin   synth memory (\"battery\"), shared by all instances;   Reset memory = double-click",
             "",

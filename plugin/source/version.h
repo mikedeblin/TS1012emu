@@ -11,7 +11,9 @@
 // Арч (27.11.2026): build 1 — релиз с ручным масштабом панели и размером в проекте (state v5).
 //   Mike: номер 1.0.1.2 («1012» = TS-10/12, имя репы) зарезервирован им за завершением проекта —
 //   не занимать его раньше времени.
-#define BUILD_NUMBER_STR "1"
+// Арч (04.12.2026): build 2 — v1.0.0.2: клик по «щели» дисковода открывает выбор образа файла
+//   (Mike: «порадовать ребят обновлением»); Linux + Windows.
+#define BUILD_NUMBER_STR "2"
 #define FULL_VERSION_STR MAJOR_VERSION_STR "." SUB_VERSION_STR "." RELEASE_NUMBER_STR "." BUILD_NUMBER_STR
 
 #define stringPluginName      "TS-10 Emulator"

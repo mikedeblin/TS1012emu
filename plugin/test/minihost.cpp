@@ -9,6 +9,7 @@
 #include "pluginterfaces/vst/ivstaudioprocessor.h"
 #include "pluginterfaces/vst/ivstcomponent.h"
 #include "pluginterfaces/vst/ivsteditcontroller.h"
+#include "pluginterfaces/vst/ivstmidicontrollers.h"   // Арч (04.12.2026): N1 — псевдо-CC при обратном декодировании
 #include "pluginterfaces/base/funknownimpl.h"
 #include <chrono>
 #include <cstdio>
@@ -54,6 +55,15 @@ int main(int argc, char **argv) {
     data.prepare(*comp, block, kSample32);
     EventList events;
     data.inputEvents = &events;
+    // Арч (04.12.2026): N1 — MINIHOST_MIDI=out.mid: хостовский сборник MIDI OUT плагина. События
+    //   буса декодируются обратно в сырой поток MIDI — проверка пути машина->UART->очередь->события
+    //   без DAW. Плагину важен только факт outputEvents != null; активация буса офлайн-хосту не нужна.
+    EventList outev;
+    data.outputEvents = &outev;
+    const char *mipath = getenv("MINIHOST_MIDI");
+    FILE *mf = mipath ? fopen(mipath, "wb") : nullptr;
+    if (mipath && !mf) { printf("cannot open %s\n", mipath); return 1; }
+    long mb = 0;
     double seconds = atof(argv[3]), note_at = argc > 4 ? atof(argv[4]) : -1;
     long blocks = (long)(seconds * rate / block);
     std::vector<float> out;
@@ -71,6 +81,39 @@ int main(int argc, char **argv) {
         }
         data.numSamples = block;
         proc->process(data);
+        // Арч (04.12.2026): N1 — обратное декодирование событий MIDI Out в байтовый поток (см. выше)
+        if (mf) for (int i = 0; i < outev.getEventCount(); i++) {
+            Event e; if (outev.getEvent(i, e) != kResultOk) continue;
+            switch (e.type) {
+            case Event::kNoteOnEvent:
+                fputc(0x90 | (e.noteOn.channel & 15), mf);
+                fputc(e.noteOn.pitch & 127, mf);
+                fputc((int)(e.noteOn.velocity * 127.f + 0.5f), mf);
+                mb += 3; break;
+            case Event::kNoteOffEvent:
+                fputc(0x80 | (e.noteOff.channel & 15), mf); fputc(e.noteOff.pitch & 127, mf);
+                fputc((int)(e.noteOff.velocity * 127.f + 0.5f), mf); if (mf) mb += 3; break;
+            case Event::kPolyPressureEvent:
+                fputc(0xA0 | (e.polyPressure.channel & 15), mf); fputc(e.polyPressure.pitch & 127, mf);
+                fputc((int)(e.polyPressure.pressure * 127.f + 0.5f), mf); if (mf) mb += 3; break;
+            case Event::kLegacyMIDICCOutEvent: {
+                int ch = e.midiCCOut.channel & 15;
+                if (e.midiCCOut.controlNumber == kPitchBend) {
+                    fputc(0xE0 | ch, mf); fputc(e.midiCCOut.value & 127, mf); fputc(e.midiCCOut.value2 & 127, mf); if (mf) mb += 3;
+                } else if (e.midiCCOut.controlNumber == kAfterTouch) {
+                    fputc(0xD0 | ch, mf); fputc(e.midiCCOut.value & 127, mf); if (mf) mb += 2;
+                } else if (e.midiCCOut.controlNumber == kCtrlProgramChange) {
+                    fputc(0xC0 | ch, mf); fputc(e.midiCCOut.value & 127, mf); if (mf) mb += 2;
+                } else {
+                    fputc(0xB0 | ch, mf); fputc(e.midiCCOut.controlNumber & 127, mf); fputc(e.midiCCOut.value & 127, mf); if (mf) mb += 3;
+                } } break;
+            case Event::kDataEvent:
+                if (e.data.type == DataEvent::kMidiSysEx && e.data.bytes && mf) { fwrite(e.data.bytes, 1, e.data.size, mf); mb += e.data.size; }
+                break;
+            default: break;
+            }
+        }
+        outev.clear();   // список живёт между блоками — не почистим, события копились бы лавиной
         float **ch = data.outputs[0].channelBuffers32;
         for (int i = 0; i < block; i++) { out.push_back(ch[0][i]); out.push_back(ch[1][i]); }
     }
@@ -79,6 +122,7 @@ int main(int argc, char **argv) {
     double peak = 0; for (float x : out) peak = std::max(peak, (double)std::fabs(x));
     printf("peak %.4f\n", peak);
     write_wav(argv[2], out, rate);
+    if (mf) { fclose(mf); printf("midi out: %ld bytes -> %s\n", mb, mipath); }   // Арч (04.12.2026): N1
     proc->setProcessing(false);
     comp->setActive(false);
     data.unprepare();

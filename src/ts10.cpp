@@ -125,9 +125,7 @@ Ts10::Ts10() {
         if (ch == 0 && midi_out) midi_out(b);
     };
     otto.read_sample = [this](int bank, uint32_t addr) -> uint16_t {
-        const auto &w = wave[bank & 3];
-        if (w.empty()) return 0;
-        return w[addr & 0x1fffff];
+        return sample_word(bank, addr);   // Арч (30.11.2026): общий путь с тестами, см. sample_word
     };
     // Claude: АЦП OTTO через мультиплексор, канал выбирают биты выхода DUART (как в MAME esq5506_read_adc)
     // Значения MAME 0x5b00/0x7f00 — 16-битные с выравниванием влево, у модели OTTO 10 бит, поэтому >>6
@@ -177,6 +175,29 @@ bool Ts10::load_os(const std::string &hi, const std::string &lo) {
     for (size_t i = 0; i < nh; i++) rom[i * 2] = h[i];
     for (size_t i = 0; i < nl; i++) rom[i * 2 + 1] = l[i];
     return nh > 0 && nl > 0;
+}
+
+// Арч (30.11.2026): выборка слова ОТТО — единственный путь к источнику сэмплов.
+// ЧТО: на TS-10 (ts12==false) банки 2/3 — это гнёзда SIMM RAM S8/S9, и они читаются из
+//   ram_smp; на TS-12 те же гнёзда заняты дополнительными волновыми ROM (wave[]).
+// ПОЧЕМУ: баг пользователя «загруженные в RAM сэмплы не играют» + repro Mike (загрузка ок,
+//   выбор ок, тишина). Host-окно 0x400000-0xBFFFFF: банк 3 = S8 на 0x400000-0x7FFFFF,
+//   банк 2 = S9 на 0x800000-0xBFFFFF, адреса слов A21..A1 (свип железа rommix0 T4: зонд
+//   сокетов на буте, BankSet S9, BS1:BS0=11 у загруженных звуков). Порядок слов big-endian
+//   — совпадает с нашей шиной (Ts10::write: MSB в младший адрес), поэтому берём байты как есть.
+//   Банк-адрес ограничен 0x1fffff (2M слов = ровно 4 МБ на банк, окно 8 МБ на оба банка).
+// ЧТО ОТКЛОНИЛИ: банки 2/3 = wave[2/3] для всех моделей — на TS-10 это призрачные чтения
+//   901301 (дамп TS-12!), голоса из S8/S9 молчали; и проводку без model-флага — она ломала
+//  sounds TS-12 в банках S8/S9.
+uint16_t Ts10::sample_word(int bank, uint32_t addr) const {
+    if (!ts12 && (bank & 3) >= 2) {
+        size_t i = ((bank & 3) == 3 ? 0u : 0x400000u) + size_t(addr & 0x1fffff) * 2;
+        if (i + 1 >= ram_smp.size()) return 0;
+        return uint16_t((ram_smp[i] << 8) | ram_smp[i + 1]);
+    }
+    const auto &w = wave[bank & 3];
+    if (w.empty()) return 0;
+    return w[addr & 0x1fffff];
 }
 
 bool Ts10::load_wave(int bank, uint32_t word_offset, const std::string &path, bool be) {
@@ -432,7 +453,15 @@ uint8_t *Ts10::ram_ptr(uint32_t a) {
 uint8_t Ts10::io_read8(uint32_t a) {
     if (a >= 0x200000 && a < 0x200020) {
         if (!(a & 1)) return 0xff;
-        return duart.read((a >> 1) & 15);
+        int rg = (a >> 1) & 15;
+        uint8_t v = duart.read(rg);
+        // Arch (2026-12-04): WHAT: --io-log печатает ЧТЕНИЯ регистра данных панели (r11) с ненулевым
+        //   значением. WHY: F4 — headless-нажатия (--down/--up) не меняют VFD, а в GUI работают;
+        //   в io-log были только записи, не было видно, читает ли ОС rx панели вообще.
+        // TRIED-REJECTED: печатать все r11 (шум на каждом поллинге); печатать r3 MIDI (не нужно для F4).
+        if (log_io && rg == 11)
+            fprintf(stderr, "DUART R11 = %02x t=%.4f\n", v, total_cycles / cpu_clock);
+        return v;
     }
     // Claude: дисковод. ОС опрашивает 280001 (биты RQM/DIO/CB, как у uPD765) и пишет туда aux-команду 0x36 —
     //   это uPD72069, тот же, что в ASR-10, поэтому берём его модель. Данные — 280003, без DMA (ОС кладёт байты сама)

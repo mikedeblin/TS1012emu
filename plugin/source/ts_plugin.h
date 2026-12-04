@@ -4,7 +4,9 @@
 #include "public.sdk/source/vst/vstsinglecomponenteffect.h"
 #include "pluginterfaces/vst/ivstmidicontrollers.h"
 #include <atomic>   // Арч (27.11.2026): ui_zoom_/state_zoom_req_ — пишет GUI, читает поток хоста
+#include <deque>    // Арч (04.12.2026): N1 — payloads SysEx-событий (об_keep)
 #include "ts_engine.h"
+#include "midi_assembler.h"   // Арч (04.12.2026): N1 — сборщик байтов UART машины в события
 
 namespace Ts10Vst {
 
@@ -56,6 +58,11 @@ public:
 
 private:
     void collect_midi(ProcessData &data);
+    // Арч (04.12.2026): N1 — MIDI OUT хосту: сборщик байтов машины в события (см. midi_assembler.h).
+    //   Состояние живёт в плагине, т.к. running status машины переходит через границу процесс-блоков.
+    void emit_midi_out(IEventList *out, const std::vector<std::pair<int32_t, uint8_t>> &bytes);
+    ts::MidiAssembler mas_;
+    std::deque<std::vector<uint8_t>> ob_keep;   // payloads SysEx-событий живы до следующего process()
     TsEngine eng;
     std::vector<TsMidi> midi;
     double volume = 1.0;

@@ -48,6 +48,10 @@ tresult PLUGIN_API Plugin::initialize(FUnknown *context) {
     tresult r = SingleComponentEffect::initialize(context);
     if (r != kResultOk) return r;
     addEventInput(STR16("MIDI In"), 16);
+    // Арч (04.12.2026): N1 — один MIDI OUT-бус: сонг синта уходит в DAW потоком, а дорожки по
+    //   каналам раскладывает хост (просьба пользователя: «забрать midi-поток из синта»; каналы
+    //   своих треков TS-10 расставляет сам). 16 суб-шин — как у входа: хосты показывают их как пины.
+    addEventOutput(STR16("MIDI Out"), 16);
     addAudioOutput(STR16("Main"), SpeakerArr::kStereo, kMain, BusInfo::kDefaultActive);
     parameters.addParameter(STR16("Volume"), STR16("%"), 0, volume, ParameterInfo::kCanAutomate, kVolume);
     // Арч (25.11.2026): штатный bypass по VST3 (флаг kIsBypass). Хост, который его читает, вешает на него
@@ -143,6 +147,79 @@ void Plugin::collect_midi(ProcessData &data) {
     std::stable_sort(midi.begin(), midi.end(), [](const TsMidi &a, const TsMidi &b) { return a.offset < b.offset; });
 }
 
+// Арч (04.12.2026): N1 — поток байтов UART машины -> события MIDI Out-буса.
+// WHAT/WHY: API событий этого SDK — legacy (IEventList; сырых MidiEvent нет), поэтому канальные
+//   сообщения мапятся в свои типы (NoteOn/Off, PolyPressure, LegacyMIDICCOut), а всё, для чего типа
+//   нет — в псевдо-CC из ControllerNumbers (kCtrlProgramChange=130, kAfterTouch=128, MTC=132,
+//   SongPointer=134, Start/Continue=137/138) — прямо по доке заголовка. MIDI clock (F8) отброшен ещё
+//   в движке: в DAW тайминг задаёт хост, поток чужого clock ему вреднее, чем тишина (счётчик outq_rt).
+//   Штампы событий — семпл из движка (cur_sample): ноты сонга не «пляшут» по границам блоков.
+// ЧТО ОТКЛОНЕЛИ: (1) все события одним штилем в конце блока — потеряли тайминг, и без того копится
+//   латентность обработки; (2) PC «обманкой» через обычный CC — хост пишет мусор вместо программы;
+//   (3) нативный kPolyPressureEvent заменили на псевдо-CC 131? — нет, оставили нативный: он старше и
+//   поддерживается хостами шире.
+// МИНА: DataEvent.bytes — указатель; payload живёт в ob_keep до следующего process() (хост читает
+//   события внутри блока; clearing в начале следующего — стандартная практика обёрток).
+void Plugin::emit_midi_out(IEventList *out, const std::vector<std::pair<int32_t, uint8_t>> &bytes) {
+    auto send = [&](int32_t s, Event &e) { e.sampleOffset = s; out->addEvent(e); };
+    int last_s = 0;
+    // псевдо-CC-несущие (PC/AT/питч-бенд/системные): канал берём из замыкания
+    auto cc = [&](uint8_t num, int ch, int8 v1, int8 v2, int32 s) {
+        Event e{}; e.type = Event::kLegacyMIDICCOutEvent;
+        e.midiCCOut.controlNumber = num; e.midiCCOut.channel = (int8)ch;
+        e.midiCCOut.value = v1; e.midiCCOut.value2 = v2;
+        send(s, e);
+    };
+    for (auto &p : bytes) {
+        last_s = p.first;
+        mas_.byte(p.second,
+            [&](const ts::MidiAssembler::Msg &m) {
+                const int ch = m.st & 15;
+                Event e{};
+                switch (m.st & 0xF0) {
+                case 0x80:
+                    e.type = Event::kNoteOffEvent; e.noteOff.channel = ch; e.noteOff.pitch = m.d1;
+                    e.noteOff.velocity = m.d2 / 127.f; e.noteOff.noteId = -1; send(last_s, e); break;
+                case 0x90:
+                    if (m.d2 == 0) {  // спека: note on с нулевым velocity = note off
+                        e.type = Event::kNoteOffEvent; e.noteOff.channel = ch; e.noteOff.pitch = m.d1;
+                        e.noteOff.velocity = 0.f; e.noteOff.noteId = -1; send(last_s, e);
+                    } else {
+                        e.type = Event::kNoteOnEvent; e.noteOn.channel = ch; e.noteOn.pitch = m.d1;
+                        e.noteOn.velocity = m.d2 / 127.f; e.noteOn.length = 0; e.noteOn.noteId = -1; send(last_s, e);
+                    }
+                    break;
+                case 0xA0:
+                    e.type = Event::kPolyPressureEvent; e.polyPressure.channel = ch; e.polyPressure.pitch = m.d1;
+                    e.polyPressure.pressure = m.d2 / 127.f; e.polyPressure.noteId = -1; send(last_s, e); break;
+                case 0xB0: cc(m.d1, ch, (int8)m.d2, 0, last_s); break;
+                case 0xC0: cc(kCtrlProgramChange, ch, (int8)m.d1, 0, last_s); break;
+                case 0xD0: cc(kAfterTouch, ch, (int8)m.d1, 0, last_s); break;
+                case 0xE0: { int pb = m.d1 | (m.d2 << 7);   // дока: value = LSB, value2 = MSB
+                             cc(kPitchBend, ch, (int8)(pb & 127), (int8)((pb >> 7) & 127), last_s); } break;
+                default:   // системные без данных и MTC — только псевдо-CC
+                    switch (m.st) {
+                    case 0xF1: cc(kCtrlQuarterFrame, 0, (int8)m.d1, 0, last_s); break;
+                    case 0xF2: cc(kSystemSongPointer, 0, (int8)m.d1, (int8)m.d2, last_s); break;
+                    case 0xF3: cc(kSystemSongSelect, 0, (int8)m.d1, 0, last_s); break;
+                    case 0xF6: cc(kSystemTuneRequest, 0, 0, 0, last_s); break;
+                    case 0xFA: cc(kSystemMidiClockStart, 0, 0, 0, last_s); break;
+                    case 0xFB: cc(kSystemMidiClockContinue, 0, 0, 0, last_s); break;
+                    default: break;
+                    }
+                    break;
+                }
+            },
+            [&](std::vector<uint8_t> &sx) {
+                ob_keep.push_back(sx);
+                Event e{}; e.type = Event::kDataEvent;
+                e.data.size = (uint32_t)ob_keep.back().size();
+                e.data.type = DataEvent::kMidiSysEx; e.data.bytes = ob_keep.back().data();
+                send(last_s, e);
+            });
+    }
+}
+
 tresult PLUGIN_API Plugin::process(ProcessData &data) {
     collect_midi(data);
     if (data.numOutputs < 1 || data.numSamples <= 0) return kResultOk;
@@ -150,6 +227,12 @@ tresult PLUGIN_API Plugin::process(ProcessData &data) {
     if (out.numChannels < 2) return kResultOk;
     // Арч (25.11.2026): false = блок был глушён (bypass/заморозка) — хосту честно про silenceFlags
     out.silenceFlags = eng.process(out.channelBuffers32[0], out.channelBuffers32[1], data.numSamples, midi) ? 0 : 3;
+    // Арч (04.12.2026): N1 — что машина нагенерила в UART за блок, уходит хосту на MIDI Out.
+    //   ob_keep чистим В НАЧАЛЕ обработки следующего блока: хост прочитал события внутри своего цикла.
+    //   Дренажим и когда outputEvents нет — иначе очередь забилась бы до предела и молча сбрасывала.
+    ob_keep.clear();
+    std::vector<std::pair<int32_t, uint8_t>> bytes;
+    if (eng.drain_out(bytes) && data.outputEvents) emit_midi_out(data.outputEvents, bytes);
     return kResultOk;
 }
 

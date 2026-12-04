@@ -235,6 +235,9 @@ bool TsEngine::boot(const std::vector<std::string> &rom_dirs) {
             fs::path h = fs::u8path(dir) / p[0], l = fs::u8path(dir) / p[1];
             if (!fs::exists(h) || !fs::exists(l)) continue;
             ts = new Ts10();
+            // Арч (30.11.2026): модель по имени ОС-пары — банки S8/S9 = RAM (TS-10) или ROM (TS-12).
+            // Тот же признак, что ниже рисует disp.model. См. sample_word в ts10.cpp (T4).
+            ts->ts12 = std::string(p[0]).rfind("ts12", 0) == 0;
             if (!ts->load_os(h.u8string(), l.u8string())) { delete ts; ts = nullptr; continue; }
             ts->log_unknown = false;
             // Арч (24.11.2026): причина теперь конкретная (какой файл / CRC) — wave_error;
@@ -262,7 +265,12 @@ bool TsEngine::boot(const std::vector<std::string> &rom_dirs) {
             // Claude (2026-11-18): всё, что TS отдаёт в MIDI Out как SysEx, собираем и пишем в файл.
             //   ПОЧЕМУ в файл: SysEx наружу из VST3 почти ни один хост не принимает — иначе его не достать
             ts->midi_out = [this](uint8_t b) {
-                if (b >= 0xF8) return;                       // реалтайм может влезать внутрь SysEx
+                if (b >= 0xF8) { outq_rt++; return; }        // реалтайм может влезать внутрь SysEx; для N1 отброшен (ts_engine.h)
+                // Арч (04.12.2026): N1 — всё, что машина послала в UART, уходит хосту (окно и штамп — ts_engine.h)
+                if (pumping) {
+                    std::lock_guard<std::mutex> g(mx_out);
+                    if (outq.size() < 65536) outq.emplace_back(cur_sample, b); else outq_drop++;
+                }
                 learn_byte(b);   // Арч (25.11.2026): машина сама объявляет выбор тембра — ловим (см. ts_engine.h)
                 if (b == 0xF0) { sx_cur.assign(1, b); sx_in = true; return; }
                 if (!sx_in) return;
@@ -640,6 +648,9 @@ bool TsEngine::process(float *l, float *r, int32_t n, const std::vector<TsMidi> 
     // Claude (2026-11-18): машину крутит то аудиопоток, то фоновый — по очереди
     std::lock_guard<std::mutex> g(emu_mx);
     last_process_ms = now_ms();
+    // Арч (04.12.2026): N1 — окно захвата байтов UART = время блока; съезд закрыт и на ранних return
+    cur_sample = 0; pumping = true;
+    struct PumpOff { TsEngine *e; ~PumpOff() { e->pumping = false; } } pump_off { this };
     // Арч (25.11.2026): границы bypass — кто из потоков машины первый увидел край, тот и взводит CC123
     //   (panic_after общий, сбрасывается в одном месте). Выключенный хостом плагин: тишина и ноль ресурсов,
     //   GUI замирает последним кадром — как обесточенный синтезатор (Mike: «bypass — плагин отключается»).
@@ -659,6 +670,7 @@ bool TsEngine::process(float *l, float *r, int32_t n, const std::vector<TsMidi> 
     if (panic_after) {
         panic_after = false;
         all_notes_off();
+        cur_sample = 0;   // Арч (04.12.2026): N1 — precook-звук выбрасываем, его байты — в начало блока
         for (int g = 0; g < 30 && ts->duart.rx_pending(0); g++) {
             ts->run(16000);
             frames_since_reset += ts->audio.size() / 2;
@@ -684,6 +696,7 @@ bool TsEngine::process(float *l, float *r, int32_t n, const std::vector<TsMidi> 
     const double step = ts->sample_rate() / host_rate;
     size_t mi = 0;
     for (int32_t i = 0; i < n; i++) {
+        cur_sample = i;   // Арч (04.12.2026): N1 — штамп для байтов UART этого кадра
         // MIDI-события — в момент своего кадра (ОС их всё равно читает по прерыванию DUART)
         while (mi < midi.size() && midi[mi].offset <= i) {
             for (uint8_t b : midi[mi].bytes) { ts->duart.rx_byte(0, b); learn_byte(b); }   // Арч (25.11.2026): второй прослушатель — провод хост→машина

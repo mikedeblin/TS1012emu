@@ -14,6 +14,11 @@ bool Fdc::load(const std::string &p) {
     FILE *f = u8fopen(p.c_str(), "rb");
     if (!f) return false;
     fseek(f, 0, SEEK_END); long sz = ftell(f); rewind(f);
+    // Арч (04.12.2026): файл теперь можно выбрать системным диалогом ОТКУДЫГОДНО (клик по щели),
+    //   т.е. размер больше не ограничен whitelist папки disks. Largest legit image = 1.6MB
+    //   Ensoniq HD; reject >= 4 MiB — иначе disk.resize(sz) кинет bad_alloc в потоке движка
+    //   и уронит хост (empty/tiny file тоже мимо: это не образ).
+    if (sz <= 0 || sz > 4 * 1024 * 1024) { fclose(f); return false; }
     disk.resize(sz);
     if (fread(disk.data(), 1, sz, f) != (size_t)sz) { fclose(f); disk.clear(); return false; }
     fclose(f);

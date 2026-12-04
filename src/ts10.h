@@ -79,8 +79,14 @@ public:
     uint32_t watch_addr = 0xffffffff;  // Claude: отладка — печатать каждую запись в этот адрес
     uint32_t break_pc = 0xffffffff;    // Claude: отладка — печатать регистры при попадании на этот адрес
 
+    uint16_t sample_word(int bank, uint32_t addr) const;   // Arch (30.11.2026): ОТТО-выборка слова; публично для стендов
+
     std::vector<float> audio;          // стерео, частота OTTO
     bool fx_enabled = true;
+    // Арч (30.11.2026): модель. true = TS-12: гнёзда S8/S9 заняты дополнительными волновыми
+    //   ROM (банки 2/3 = wave[]); false = TS-10: те же гнёзда — SIMM RAM пользователя, и
+    //   банки 2/3 читаются из ram_smp (см. sample_word). Движок ставит флаг по имени файла ОС.
+    bool ts12 = false;
     bool sqx70 = false;                // Claude (2026-11-17): эмулировать SQX-70 (+256 КБ памяти секвенсора)            // Claude: false = без ESP, все каналы OTTO сразу в выход
 private:
     std::vector<uint8_t> rom;          // 1 МБ, C00000-CFFFFF
